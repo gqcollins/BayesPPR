@@ -67,3 +67,13 @@ check_idx_use <- function(idx_use, n_keep){ # Validate an index into the kept MC
 }
 
 
+
+# Residual sum of squares under the Zellner-Siow prior, ssy - c qf. Because qf <= ssy
+# (a projection) and 0 <= c <= 1, sse = (1 - c) ssy + c (ssy - qf) >= (1 - c) ssy.
+# The subtraction loses all its digits when the fit is nearly exact and c is nearly
+# 1, and can then come out negative (NaN s2, a frozen chain); the bound, computed
+# without cancellation, is used instead. In exact arithmetic the bound never binds,
+# so draws are otherwise unchanged.
+get_sse <- function(ssy, c_var_coefs, qf){
+  max(c(ssy - c_var_coefs * qf), (1 - c_var_coefs) * ssy)
+}

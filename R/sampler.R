@@ -312,7 +312,7 @@ bppr_sampler <- function(X, y, n_ridge_mean = 10, n_ridge_max = NULL, n_act_max 
   }
 
   ssy <- c(t(y) %*% y) # Keep track of overall sse
-  sse <- ssy - c_var_coefs * qf_info$qf
+  sse <- get_sse(ssy, c_var_coefs, qf_info$qf)
   log_mh_bd <- if(n_ridge > 0) get_log_mh_bd(n_ridge, n_quant, n_ridge_max) else 0
   log_mh_act_feat <- 0
   n_prop <- 0
@@ -323,13 +323,17 @@ bppr_sampler <- function(X, y, n_ridge_mean = 10, n_ridge_max = NULL, n_act_max 
                coefs = list(), sd_resid = numeric(), var_coefs = numeric(), basis_mn = list())
 
   # Log ratio of marginal likelihoods (coefficients integrated out) between
-  # residual sums of squares sse_prop and sse
+  # residual sums of squares sse_prop and sse. -Inf (reject) when an argument of the
+  # logs is not positive (sse = 0, which only rounding can give), rather than an
+  # infinite or NaN ratio.
   log_ml_ratio <- function(sse_prop, sse){
     if(!is.null(s2_fixed)){
       -(sse_prop - sse) / (2 * s2_fixed)
     }else if(jeffreys){
+      if(!isTRUE(sse_prop > 0  &&  sse > 0)) return(-Inf)
       -n/2 * (log(sse_prop) - log(sse))
     }else{
+      if(!isTRUE(s2_rate + sse_prop/2 > 0  &&  s2_rate + sse/2 > 0)) return(-Inf)
       -(n/2 + s2_shape) * (log(s2_rate + sse_prop/2) - log(s2_rate + sse/2))
     }
   }
@@ -343,7 +347,7 @@ bppr_sampler <- function(X, y, n_ridge_mean = 10, n_ridge_max = NULL, n_act_max 
     Bty[idx_K] <<- t(basis_mat) %*% y_new
     qf_info <<- update_qf_info(qf_info, Bty[idx_K])
     ssy <<- c(t(y_new) %*% y_new)
-    sse <<- ssy - c_var_coefs * qf_info$qf
+    sse <<- get_sse(ssy, c_var_coefs, qf_info$qf)
     invisible(self)
   }
 
@@ -431,7 +435,7 @@ bppr_sampler <- function(X, y, n_ridge_mean = 10, n_ridge_max = NULL, n_act_max 
 
     if(!is.null(qf_info_prop)){
       if(qf_info_prop$qf < ssy){
-        sse_prop <- ssy - c_var_coefs * qf_info_prop$qf
+        sse_prop <- get_sse(ssy, c_var_coefs, qf_info_prop$qf)
 
         # Compute the acceptance probability
         log_mh <- log_mh_bd - log_mh_bd_prop + log_mh_act_feat + # Adjustment for probability of birth proposal
@@ -506,7 +510,7 @@ bppr_sampler <- function(X, y, n_ridge_mean = 10, n_ridge_max = NULL, n_act_max 
 
     if(!is.null(qf_info_prop)){
       if(qf_info_prop$qf < ssy){
-        sse_prop <- ssy - c_var_coefs * qf_info_prop$qf
+        sse_prop <- get_sse(ssy, c_var_coefs, qf_info_prop$qf)
         n_basis_prop <- n_basis_ridge[j_death + 1]
 
         # Compute acceptance probability
@@ -610,7 +614,7 @@ bppr_sampler <- function(X, y, n_ridge_mean = 10, n_ridge_max = NULL, n_act_max 
 
     if(!is.null(qf_info_prop)){
       if(qf_info_prop$qf < ssy){
-        sse_prop <- ssy - c_var_coefs * qf_info_prop$qf
+        sse_prop <- get_sse(ssy, c_var_coefs, qf_info_prop$qf)
 
         # Compute the acceptance probability
         log_mh <- log_ml_ratio(sse_prop, sse) # Marginal Likelihood
@@ -736,7 +740,7 @@ bppr_sampler <- function(X, y, n_ridge_mean = 10, n_ridge_max = NULL, n_act_max 
 
     qf_info_prop <- get_qf_info(BtB_prop, Bty_prop, intercept)
     if(is.null(qf_info_prop)  ||  qf_info_prop$qf >= ssy) return(FALSE)
-    sse_prop <- ssy - c_var_coefs * qf_info_prop$qf
+    sse_prop <- get_sse(ssy, c_var_coefs, qf_info_prop$qf)
     log_mh <- log_ml_ratio(sse_prop, sse) + log_extra
     if(log(runif(1)) >= log_mh) return(FALSE)
 
@@ -765,7 +769,9 @@ bppr_sampler <- function(X, y, n_ridge_mean = 10, n_ridge_max = NULL, n_act_max 
       qf_info <<- append_qf_inv_chol(qf_info, dim = n_basis_total)
     }
 
-    if(is.null(s2_fixed)){
+    # The draw is skipped, keeping s2, when the inverse-gamma rate is not positive
+    # (sse = 0: y is fitted exactly, or is zero)
+    if(is.null(s2_fixed)  &&  is.finite(s2_rate + sse/2)  &&  s2_rate + sse/2 > 0){
       sd_resid <<- sqrt(1/rgamma(1, s2_shape + n/2, s2_rate + sse/2))
     }
 
@@ -785,7 +791,7 @@ bppr_sampler <- function(X, y, n_ridge_mean = 10, n_ridge_max = NULL, n_act_max 
                              shape_var_coefs + n_basis_total/2,
                              scale_var_coefs + qf2/(2*sd_resid^2))
       c_var_coefs <<- var_coefs / (var_coefs + 1)
-      sse <<- ssy - c_var_coefs * qf_info$qf
+      sse <<- get_sse(ssy, c_var_coefs, qf_info$qf)
     }
   }
 
