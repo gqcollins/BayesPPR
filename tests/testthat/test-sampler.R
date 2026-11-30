@@ -117,7 +117,10 @@ test_that("intercept = FALSE gives draws that average zero over the training x",
 test_that("death down to the empty model works without an intercept", {
   d <- sampler_data()
   set.seed(12)
-  s <- bppr_sampler(d$X, d$X[, 1] - mean(d$X[, 1]), intercept = FALSE, n_ridge_mean = 0.5)
+  # A noisy response: on an exactly linear one the fit is near perfect, sse falls to
+  # the rounding level of ssy and can go negative on some platforms (NaN s2, a
+  # frozen chain).
+  s <- bppr_sampler(d$X, d$y - mean(d$y), intercept = FALSE, n_ridge_mean = 0.5)
   s$step(50)
   expect_gt(s$n_ridge, 0)
   s$set_y(rnorm(d$n, sd = 0.01))          # nothing left to explain
