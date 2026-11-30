@@ -1,5 +1,16 @@
 # BayesPPR (development version)
 
+* `bppr_sampler()` gains two optional moves, both off by default (the draws are
+  unchanged with the defaults): `p_local` makes a change move local, keeping
+  the direction and nudging the first knot by at most `local_width` of its
+  prior range; `p_feat` adds a reversible-jump move that adds one input to a
+  continuous ridge function or drops one (`feat_sd` is the sd of the new
+  input's direction component). These let chains switch between, e.g., one
+  ridge on two inputs and one ridge on each.
+* The full-rank check on the basis is now scale-invariant: a basis is rejected
+  when the condition number of its unit-scaled columns exceeds 1e6. The old
+  ratio of Cholesky diagonal entries let nearly collinear bases through (giving
+  a negative SSE and NaN variance) and rejected well-posed but badly scaled ones.
 * New `bppr_sampler()`: a persistent BayesPPR chain that can be advanced a few
   iterations at a time with `$step()`, and whose response can be replaced with
   `$set_y()` at O(nK) cost without rebuilding the basis. This is for BayesPPR

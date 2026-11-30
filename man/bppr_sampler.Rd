@@ -25,6 +25,10 @@ bppr_sampler(
   s2_rate = 0,
   s2_fixed = NULL,
   s2_init = 1,
+  p_local = 0,
+  local_width = 0.05,
+  p_feat = 0,
+  feat_sd = 0.1,
   bppr_init = NULL
 )
 }
@@ -73,6 +77,21 @@ value and not sampled.}
 
 \item{s2_init}{residual variance before the first draw.}
 
+\item{p_local}{probability that a change move is local: the direction is kept
+and the first knot moves by a uniform step of at most \code{local_width}
+times the width of its prior range, rejecting steps that leave the range.
+The default 0 redraws the knot in every change move.}
+
+\item{local_width}{half-width of a local knot move, as a fraction of the
+knot's prior range.}
+
+\item{p_feat}{probability that an iteration is a reversible-jump move that
+adds one input to a ridge function or drops one, keeping the ridge (see
+Details). The default 0 makes no such moves.}
+
+\item{feat_sd}{standard deviation of the new input's direction component in
+an add-input move.}
+
 \item{bppr_init}{list of initial values for the Markov chain. Used by \link{bppr_resume}.}
 }
 \value{
@@ -92,11 +111,26 @@ environment. Only \eqn{B'y}, \eqn{y'y} and the quantities derived from them
 depend on the response, so \code{$set_y()} costs \eqn{O(nK)} for \eqn{K}
 basis functions and does not rebuild the basis.
 
+With \code{p_feat > 0} an iteration may add one input to a continuous ridge
+function or drop one. An add takes a ridge with \eqn{m} inputs, a new input
+uniformly among the unused ones and \eqn{u} from \eqn{N(0, }\code{feat_sd}\eqn{^2)}
+truncated to \eqn{(-1, 1)}; the new direction is
+\eqn{(\sqrt{1 - u^2}\alpha, u)}. A drop is its exact reverse. The first knot
+keeps its relative position in its prior range. The acceptance ratio has
+the input-subset prior, the sphere areas, the move counts, the proposal
+density of \eqn{u} and the Jacobian \eqn{(1 - u^2)^{(m-2)/2}}. Only
+continuous inputs take part (the move is skipped if any input is not
+continuous), and an add reaches \code{n_act_max} inputs only when
+\code{n_act_max} equals the number of usable inputs. With the defaults
+\code{p_local = p_feat = 0} the draws are identical to those without these
+moves.
+
 The returned environment has these methods:
 \describe{
 \item{\code{set_y(y)}}{replace the response.}
 \item{\code{iterate(sample_params = TRUE)}}{one RJMCMC move (birth,
-death or change of a ridge function), followed, if
+death or change of a ridge function, or an add/drop-input move),
+followed, if
 \code{sample_params}, by Gibbs draws of the residual variance, the
 coefficients and their prior variance.}
 \item{\code{step(k = 1)}}{\code{k} calls of \code{iterate()}.}

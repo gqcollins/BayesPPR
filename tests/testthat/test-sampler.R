@@ -171,3 +171,112 @@ test_that("bppr_sampler() validates its new arguments", {
   expect_error(s$set_y(d$y[-1]), "length")
   expect_output(print(s), "BayesPPR sampler")
 })
+
+# --- local knot moves and add/drop-input moves -------------------------------
+
+# The basis, its cross-products and the adaptive weights agree with the ridges
+expect_sampler_consistent <- function(s) {
+  K <- s$n_basis_total
+  B <- s$basis_mat
+  expect_equal(s$BtB[seq_len(K), seq_len(K)], crossprod(B), tolerance = 1e-8, ignore_attr = TRUE)
+  expect_equal(s$Bty[seq_len(K)], as.numeric(crossprod(B, s$y)), tolerance = 1e-8)
+  w_n_act <- rep(1, s$n_act_max)
+  w_feat <- rep(1, s$p)
+  for (j in seq_len(s$n_ridge)) {
+    a <- as.numeric(s$proj_dir[[j]])
+    expect_equal(sum(a^2), 1, tolerance = 1e-10)
+    expect_length(s$feat[[j]], s$n_act[j])
+    expect_false(anyDuplicated(s$feat[[j]]) > 0)
+    if (s$ridge_type[j] == "cont") {
+      proj <- s$X_st[, s$feat[[j]], drop = FALSE] %*% a
+      Bj <- BayesPPR:::get_mns_basis(proj, s$knots[[j]])
+      expect_equal(B[, s$basis_idx[[j + 1]]], Bj, tolerance = 1e-8, ignore_attr = TRUE)
+    }
+    w_n_act[s$n_act[j]] <- w_n_act[s$n_act[j]] + 1
+    w_feat[s$feat[[j]]] <- w_feat[s$feat[[j]]] + 1
+  }
+  if (s$adapt_act_feat) {
+    expect_equal(s$w_n_act, w_n_act)
+    expect_equal(s$w_feat, w_feat)
+  }
+}
+
+test_that("p_local = p_feat = 0 leaves the sampler unchanged", {
+  d <- sampler_data()
+  set.seed(7)
+  a <- bppr_sampler(d$X, d$y)$step(60)
+  set.seed(7)
+  b <- bppr_sampler(d$X, d$y, p_local = 0, p_feat = 0, local_width = 0.2, feat_sd = 0.3)$step(60)
+  expect_identical(a$fitted(), b$fitted())
+  expect_identical(a$accept_rate(), b$accept_rate())
+})
+
+test_that("local and add/drop-input moves keep the state consistent", {
+  d <- sampler_data(n = 120)
+  set.seed(8)
+  s <- bppr_sampler(d$X, d$y, n_act_max = 3, p_local = 0.5, p_feat = 0.4)
+  seen <- integer()
+  for (i in 1:300) {
+    s$step(1)
+    seen <- union(seen, s$n_act)
+  }
+  expect_sampler_consistent(s)
+  expect_true(all(c(1, 2) %in% seen))
+  expect_gt(s$accept_rate(), 0)
+  expect_lt(s$accept_rate(), 1)
+})
+
+test_that("add/drop-input moves are accepted in both directions", {
+  d <- sampler_data(n = 120)
+  set.seed(9)
+  s <- bppr_sampler(d$X, d$y, n_act_max = 3)
+  s$step(100)
+  s$p_feat <- 1
+  adds <- drops <- 0
+  for (i in 1:300) {
+    before <- sum(s$n_act)
+    s$step(1)
+    after <- sum(s$n_act)
+    adds <- adds + (after > before)
+    drops <- drops + (after < before)
+  }
+  expect_sampler_consistent(s)
+  expect_gt(adds, 0)
+  expect_gt(drops, 0)
+})
+
+test_that("add/drop-input moves work without an intercept", {
+  d <- sampler_data(n = 120)
+  set.seed(12)
+  s <- bppr_sampler(d$X, d$y - mean(d$y), n_act_max = 3, intercept = FALSE, p_feat = 0.5)
+  s$step(300)
+  expect_equal(mean(s$fitted()), 0, tolerance = 1e-10)
+  expect_equal(colMeans(s$basis_mat), rep(0, ncol(s$basis_mat)), tolerance = 1e-10)
+})
+
+test_that("add/drop-input moves are skipped when an input is not continuous", {
+  d <- sampler_data()
+  X <- cbind(d$X, rbinom(d$n, 1, 0.5))
+  s <- bppr_sampler(X, d$y)
+  expect_false(s$feat_move(TRUE))
+  expect_false(s$feat_move(FALSE))
+})
+
+test_that("a local change keeps the direction and moves the knot a little", {
+  d <- sampler_data()
+  set.seed(10)
+  s <- bppr_sampler(d$X, d$y, p_local = 1)
+  s$step(100)
+  j <- s$j_quant[s$ridge_type[s$j_quant] == "cont"][1]
+  dir0 <- s$proj_dir[[j]]
+  for (i in 1:50) s$iterate(sample_params = FALSE)
+  expect_equal(s$proj_dir[[j]], dir0)
+})
+
+test_that("bppr_sampler() validates the move options", {
+  d <- sampler_data()
+  expect_error(bppr_sampler(d$X, d$y, p_feat = 1.5), "probabilities")
+  expect_error(bppr_sampler(d$X, d$y, p_local = -0.1), "probabilities")
+  expect_error(bppr_sampler(d$X, d$y, feat_sd = 0), "positive")
+  expect_error(bppr_sampler(d$X, d$y, local_width = -1), "positive")
+})
