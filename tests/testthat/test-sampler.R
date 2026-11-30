@@ -283,3 +283,45 @@ test_that("bppr_sampler() validates the move options", {
   expect_error(bppr_sampler(d$X, d$y, feat_sd = 0), "positive")
   expect_error(bppr_sampler(d$X, d$y, local_width = -1), "positive")
 })
+
+# --- guard against non-positive sse on near-exact fits -----------------------
+
+test_that("get_sse() uses the bound (1 - c) ssy when the subtraction cancels", {
+  get_sse <- BayesPPR:::get_sse
+  expect_identical(get_sse(10, 0.9, 6), 10 - 0.9 * 6)
+  ssy <- 6.2
+  c_var <- 1 - 1e-15
+  qf <- ssy * (1 + 4e-15) # a few rounding errors above ssy
+  expect_lt(ssy - c_var * qf, 0)
+  expect_identical(get_sse(ssy, c_var, qf), (1 - c_var) * ssy)
+  expect_gt(get_sse(ssy, c_var, qf), 0)
+})
+
+test_that("log_ml_ratio() rejects a non-positive sse", {
+  d <- sampler_data()
+  s <- bppr_sampler(d$X, d$y)
+  expect_identical(s$log_ml_ratio(0, 1), -Inf)
+  expect_identical(s$log_ml_ratio(-1e-15, 1), -Inf)
+  expect_equal(s$log_ml_ratio(2, 1), -d$n/2 * log(2))
+  s <- bppr_sampler(d$X, d$y, s2_shape = 1, s2_rate = 0)
+  expect_identical(s$log_ml_ratio(0, 1), -Inf)
+})
+
+test_that("sse = 0 keeps s2", {
+  d <- sampler_data()
+  s <- bppr_sampler(d$X, d$y, s2_init = 0.37)
+  s$sse <- 0
+  s$sample_params()
+  expect_equal(s$s2(), 0.37)
+})
+
+test_that("an exactly fitted response keeps sse positive and s2 finite", {
+  d <- sampler_data()
+  set.seed(12)
+  s <- bppr_sampler(d$X, d$X[, 1] - mean(d$X[, 1]), intercept = FALSE, n_ridge_mean = 0.5)
+  for (i in 1:200) {
+    s$step(1)
+    expect_gt(s$sse, 0)
+    expect_true(is.finite(s$s2())  &&  s$s2() > 0)
+  }
+})
