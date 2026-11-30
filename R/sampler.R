@@ -21,6 +21,17 @@
 #' @param s2_fixed if not \code{NULL}, the residual variance is fixed at this
 #'   value and not sampled.
 #' @param s2_init residual variance before the first draw.
+#' @param p_local probability that a change move is local: the direction is kept
+#'   and the first knot moves by a uniform step of at most \code{local_width}
+#'   times the width of its prior range, rejecting steps that leave the range.
+#'   The default 0 redraws the knot in every change move.
+#' @param local_width half-width of a local knot move, as a fraction of the
+#'   knot's prior range.
+#' @param p_feat probability that an iteration is a reversible-jump move that
+#'   adds one input to a ridge function or drops one, keeping the ridge (see
+#'   Details). The default 0 makes no such moves.
+#' @param feat_sd standard deviation of the new input's direction component in
+#'   an add-input move.
 #'
 #' @details The chain state (the ridge functions, the basis matrix and its
 #'   cross-products, and the current coefficients and variances) is kept in an
@@ -28,11 +39,26 @@
 #'   depend on the response, so \code{$set_y()} costs \eqn{O(nK)} for \eqn{K}
 #'   basis functions and does not rebuild the basis.
 #'
+#'   With \code{p_feat > 0} an iteration may add one input to a continuous ridge
+#'   function or drop one. An add takes a ridge with \eqn{m} inputs, a new input
+#'   uniformly among the unused ones and \eqn{u} from \eqn{N(0, }\code{feat_sd}\eqn{^2)}
+#'   truncated to \eqn{(-1, 1)}; the new direction is
+#'   \eqn{(\sqrt{1 - u^2}\alpha, u)}. A drop is its exact reverse. The first knot
+#'   keeps its relative position in its prior range. The acceptance ratio has
+#'   the input-subset prior, the sphere areas, the move counts, the proposal
+#'   density of \eqn{u} and the Jacobian \eqn{(1 - u^2)^{(m-2)/2}}. Only
+#'   continuous inputs take part (the move is skipped if any input is not
+#'   continuous), and an add reaches \code{n_act_max} inputs only when
+#'   \code{n_act_max} equals the number of usable inputs. With the defaults
+#'   \code{p_local = p_feat = 0} the draws are identical to those without these
+#'   moves.
+#'
 #'   The returned environment has these methods:
 #'   \describe{
 #'     \item{\code{set_y(y)}}{replace the response.}
 #'     \item{\code{iterate(sample_params = TRUE)}}{one RJMCMC move (birth,
-#'       death or change of a ridge function), followed, if
+#'       death or change of a ridge function, or an add/drop-input move),
+#'       followed, if
 #'       \code{sample_params}, by Gibbs draws of the residual variance, the
 #'       coefficients and their prior variance.}
 #'     \item{\code{step(k = 1)}}{\code{k} calls of \code{iterate()}.}
@@ -67,7 +93,8 @@ bppr_sampler <- function(X, y, n_ridge_mean = 10, n_ridge_max = NULL, n_act_max 
                          prob_relu = 2/3, prior_coefs = "zs", shape_var_coefs = NULL, scale_var_coefs = NULL,
                          n_dat_min = NULL, scale_proj_dir_prop = NULL, adapt_act_feat = TRUE, w_n_act = NULL,
                          w_feat = NULL, intercept = TRUE, s2_shape = 0, s2_rate = 0, s2_fixed = NULL,
-                         s2_init = 1, bppr_init = NULL){
+                         s2_init = 1, p_local = 0, local_width = 0.05, p_feat = 0, feat_sd = 0.1,
+                         bppr_init = NULL){
   self <- environment()
 
   # Pre-processing
@@ -94,6 +121,14 @@ bppr_sampler <- function(X, y, n_ridge_mean = 10, n_ridge_max = NULL, n_act_max 
     stop('s2_fixed must be NULL or a positive number')
   }
   jeffreys <- s2_shape == 0  &&  s2_rate == 0 # the improper 1/s2 prior of bppr()
+  is_prob <- function(x) is.numeric(x)  &&  length(x) == 1  &&  !is.na(x)  &&  x >= 0  &&  x <= 1
+  is_pos <- function(x) is.numeric(x)  &&  length(x) == 1  &&  !is.na(x)  &&  x > 0
+  if(!is_prob(p_local)  ||  !is_prob(p_feat)){
+    stop('p_local and p_feat must be probabilities')
+  }
+  if(!is_pos(local_width)  ||  !is_pos(feat_sd)){
+    stop('local_width and feat_sd must be positive numbers')
+  }
 
   if(is.null(w_feat)){
     w_feat <- rep(1, p)
@@ -312,13 +347,20 @@ bppr_sampler <- function(X, y, n_ridge_mean = 10, n_ridge_max = NULL, n_act_max 
     invisible(self)
   }
 
-  # Proposed basis for a quantitative ridge: projection, knots and basis
-  propose_quant_basis <- function(feat_prop, proj_dir_prop, cont){
+  # Proposed basis for a quantitative ridge: projection, knots and basis. With
+  # local_knot0 set, the first knot is a uniform step of at most local_width times
+  # its prior range from local_knot0 (NULL if that leaves the range).
+  propose_quant_basis <- function(feat_prop, proj_dir_prop, cont, local_knot0 = NULL){
     proj_prop <- X_st[, feat_prop, drop = FALSE] %*% proj_dir_prop # Get proposed projection
     if(cont){
       max_knot0 <- quantile(proj_prop, p_dat_max)
       rg_knot0 <- (max_knot0 - min(proj_prop)) / prob_relu
-      knot0_prop <- max_knot0 - rg_knot0 * runif(1)
+      if(is.null(local_knot0)){
+        knot0_prop <- max_knot0 - rg_knot0 * runif(1)
+      }else{
+        knot0_prop <- local_knot0 + local_width * rg_knot0 * (2 * runif(1) - 1)
+        if(knot0_prop > max_knot0  ||  knot0_prop < max_knot0 - rg_knot0) return(NULL)
+      }
       knots_prop <- c(knot0_prop, quantile(proj_prop[proj_prop > knot0_prop], knot_quants)) # Get proposed knots
       ridge_basis_prop <- get_mns_basis(proj_prop, knots_prop) # Get proposed basis functions
     }else{
@@ -521,20 +563,31 @@ bppr_sampler <- function(X, y, n_ridge_mean = 10, n_ridge_max = NULL, n_act_max 
     FALSE
   }
 
-  change <- function(){
+  # local = TRUE keeps the direction and moves the first knot by a uniform step of
+  # at most local_width times the width of its prior range, rejecting steps that
+  # leave the range. The step is symmetric and the knot's prior is uniform on that
+  # range, so the acceptance ratio is the likelihood ratio, as for the ordinary
+  # change move.
+  change <- function(local = FALSE){
     if(n_quant == 1){
       j_change <- j_quant
     }else{
       j_change <- sample(j_quant, 1) # Which ridge function should we change?
     }
 
-    if(n_act[j_change] == 1){
-      proj_dir_prop <- matrix(sample(c(-1, 1), 1))
+    if(local){
+      if(ridge_type[j_change] != 'cont') return(FALSE) # nothing to move
+      proj_dir_prop <- proj_dir[[j_change]]
+      qb <- propose_quant_basis(feat[[j_change]], proj_dir_prop, TRUE, knots[[j_change]][1])
+      if(is.null(qb)) return(FALSE)
     }else{
-      proj_dir_prop <- rps(proj_dir[[j_change]], proj_dir_prop_prec) # Get proposed direction
+      if(n_act[j_change] == 1){
+        proj_dir_prop <- matrix(sample(c(-1, 1), 1))
+      }else{
+        proj_dir_prop <- rps(proj_dir[[j_change]], proj_dir_prop_prec) # Get proposed direction
+      }
+      qb <- propose_quant_basis(feat[[j_change]], proj_dir_prop, ridge_type[j_change] == 'cont')
     }
-
-    qb <- propose_quant_basis(feat[[j_change]], proj_dir_prop, ridge_type[j_change] == 'cont')
     knots_prop <- qb$knots
     rb <- centre(qb$basis)
     ridge_basis_prop <- rb$B
@@ -580,6 +633,132 @@ bppr_sampler <- function(X, y, n_ridge_mean = 10, n_ridge_max = NULL, n_act_max 
     FALSE
   }
 
+  # Reversible-jump move that adds one input to a ridge function or drops one,
+  # keeping the ridge (p_feat > 0).
+  #
+  # Add (m -> m+1 active inputs): pick a ridge uniformly among those that may grow
+  # (E_add of them) and a new input uniformly among the p - m unused ones; draw u
+  # from N(0, feat_sd^2) truncated to (-1, 1); the new direction is
+  # (sqrt(1 - u^2) alpha, u). Drop (the reverse): pick a ridge uniformly among those
+  # with m+1 >= 2 inputs (E_drop of them) and one of its inputs uniformly; u is that
+  # input's component and the rest is renormalised. The first knot keeps its
+  # relative position in its prior range, knot0 = max_knot0 - v rg, a map whose
+  # Jacobian cancels the change in the knot's uniform prior density; the later
+  # knots are quantiles of the projection, as always. The number of spline
+  # columns, and so the Zellner-Siow factor, is unchanged.
+  #
+  # With BayesPPR's prior (number of inputs uniform on 1..n_act_max, inputs a
+  # uniform subset, direction uniform on the sphere) the log acceptance ratio of an
+  # add is
+  #   dll + log C(p,m) - log C(p,m+1) + log|S^(m-1)| - log|S^m|
+  #       + log E_add(x) - log E_drop(x') + log(p - m) - log(m + 1)
+  #       - log q(u) + (m - 2)/2 log(1 - u^2)
+  # (the last term is the Jacobian of (alpha, u) -> alpha' on spheres), and that of
+  # a drop is minus the same expression for the reverse add. Only continuous ridges
+  # and inputs take part, and m + 1 may reach n_act_max only when n_act_max = p:
+  # the birth move treats the inputs of a ridge with n_act_max < p inputs as drawn
+  # from its adaptive proposal, not uniformly, so that prior is not the one above.
+  log_sphere <- function(k) log(2) + (k + 1)/2 * log(pi) - lgamma((k + 1)/2) # log |S^k|, |S^0| = 2
+  log_trunc_normal <- function(u, s){
+    dnorm(u, 0, s, log = TRUE) - log(pnorm(1/s) - pnorm(-1/s))
+  }
+  feat_move <- function(add){
+    if(any(feat_type != 'cont')) return(FALSE)
+    cap <- if(n_act_max < p_use) n_act_max - 1 else n_act_max
+    q <- j_quant[ridge_type[j_quant] == 'cont']
+    grow <- q[n_act[q] < cap]
+    shrink <- q[n_act[q] >= 2  &  n_act[q] <= cap]
+    pick <- function(v) v[sample.int(length(v), 1)]
+    if(add){
+      if(length(grow) == 0) return(FALSE)
+      k <- pick(grow)
+      m <- n_act[k]
+      f0 <- feat[[k]]
+      a0 <- as.numeric(proj_dir[[k]])
+      j <- pick(setdiff(feat_usable, f0))
+      repeat{
+        u <- feat_sd * rnorm(1)
+        if(abs(u) < 1) break
+      }
+      f1 <- c(f0, j)
+      a1 <- c(sqrt(1 - u^2) * a0, u)
+      e_add <- length(grow)
+      e_drop <- length(shrink) + !(k %in% shrink) # ridges that may shrink after the move
+    }else{
+      if(length(shrink) == 0) return(FALSE)
+      k <- pick(shrink)
+      m <- n_act[k] - 1 # inputs after the drop
+      f1 <- feat[[k]]
+      a1 <- as.numeric(proj_dir[[k]])
+      i <- sample.int(m + 1, 1)
+      j <- f1[i]
+      u <- a1[i]
+      if(abs(u) >= 1) return(FALSE)
+      f0 <- f1[-i]
+      a0 <- a1[-i] / sqrt(1 - u^2)
+      if(m == 1) a0 <- sign(a0) # exact +-1 on S^0
+      e_drop <- length(shrink)
+      e_add <- length(grow) + !(k %in% grow) # ridges that may grow after the move (k always may)
+    }
+    # log acceptance of the add x(f0, a0) -> x'(f1, a1), less the likelihood ratio
+    lx <- lchoose(p_use, m) - lchoose(p_use, m + 1) + log_sphere(m - 1) - log_sphere(m) +
+      log(e_add) - log(e_drop) + log(p_use - m) - log(m + 1) -
+      log_trunc_normal(u, feat_sd) + (m - 2)/2 * log(1 - u^2)
+    if(add){
+      f_old <- f0; a_old <- a0; f_new <- f1; a_new <- a1; log_extra <- lx
+    }else{
+      f_old <- f1; a_old <- a1; f_new <- f0; a_new <- a0; log_extra <- -lx
+    }
+    m_new <- length(f_new)
+    if(m_new == 1) a_new <- matrix(a_new)
+
+    # first knot at the same relative position in its prior range
+    proj_old <- X_st[, f_old, drop = FALSE] %*% a_old
+    mk0 <- quantile(proj_old, p_dat_max)
+    v <- (mk0 - knots[[k]][1]) / ((mk0 - min(proj_old)) / prob_relu)
+    proj_new <- X_st[, f_new, drop = FALSE] %*% a_new
+    mk1 <- quantile(proj_new, p_dat_max)
+    knot0_prop <- mk1 - v * (mk1 - min(proj_new)) / prob_relu
+    knots_prop <- c(knot0_prop, quantile(proj_new[proj_new > knot0_prop], knot_quants))
+    if(anyDuplicated(knots_prop)) return(FALSE)
+    rb <- centre(get_mns_basis(proj_new, knots_prop))
+    ridge_basis_prop <- rb$B
+
+    idx_K <- seq_len(n_basis_total)
+    idx_j <- basis_idx[[k + 1]]
+    BtP <- t(basis_mat) %*% ridge_basis_prop
+    BtB_prop <- BtB[idx_K, idx_K, drop = FALSE]
+    BtB_prop[idx_j, ] <- t(BtP)
+    BtB_prop[, idx_j] <- BtP
+    BtB_prop[idx_j, idx_j] <- t(ridge_basis_prop) %*% ridge_basis_prop
+    Bty_prop <- Bty[idx_K]
+    Bty_prop[idx_j] <- t(ridge_basis_prop) %*% y
+
+    qf_info_prop <- get_qf_info(BtB_prop, Bty_prop, intercept)
+    if(is.null(qf_info_prop)  ||  qf_info_prop$qf >= ssy) return(FALSE)
+    sse_prop <- ssy - c_var_coefs * qf_info_prop$qf
+    log_mh <- log_ml_ratio(sse_prop, sse) + log_extra
+    if(log(runif(1)) >= log_mh) return(FALSE)
+
+    # Accept the proposal
+    if(adapt_act_feat){ # the weights count the inputs of the current ridges
+      w_n_act[n_act[k]] <<- w_n_act[n_act[k]] - 1
+      w_n_act[m_new] <<- w_n_act[m_new] + 1
+      w_feat[j] <<- w_feat[j] + (2 * add - 1)
+    }
+    n_act[k] <<- m_new
+    feat[[k]] <<- f_new
+    proj_dir[[k]] <<- a_new
+    knots[[k]] <<- knots_prop
+    if(!intercept) basis_mn[[k]] <<- rb$mn
+    BtB[idx_K, idx_K] <<- BtB_prop
+    Bty[idx_K] <<- Bty_prop
+    basis_mat[, idx_j] <<- ridge_basis_prop
+    qf_info <<- qf_info_prop
+    sse <<- sse_prop
+    TRUE
+  }
+
   # Gibbs draws of the residual variance, coefficients and their prior variance
   sample_params <- function(){
     if(is.null(qf_info$inv_chol)){
@@ -611,8 +790,13 @@ bppr_sampler <- function(X, y, n_ridge_mean = 10, n_ridge_max = NULL, n_act_max 
   }
 
   iterate <- function(sample_params = TRUE){
-    move_type <- get_move_type(n_ridge, n_quant, n_ridge_max)
-    acc <- switch(move_type, birth = birth(), death = death(), change())
+    if(p_feat > 0  &&  runif(1) < p_feat){
+      acc <- feat_move(runif(1) < 0.5) # add or drop one input of a ridge
+    }else{
+      move_type <- get_move_type(n_ridge, n_quant, n_ridge_max)
+      acc <- switch(move_type, birth = birth(), death = death(),
+                    change(p_local > 0  &&  runif(1) < p_local))
+    }
     n_prop <<- n_prop + 1
     n_acc <<- n_acc + acc
     if(sample_params) self$sample_params()

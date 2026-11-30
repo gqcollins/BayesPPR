@@ -126,6 +126,25 @@ test_that("get_qf_info() computes the quadratic form for a well-conditioned syst
                as.vector(t(Bty) %*% ls), tolerance = 1e-8)
 })
 
+test_that("get_qf_info() rejects nearly collinear columns", {
+  get_qf_info <- BayesPPR:::get_qf_info
+  set.seed(10)
+  x <- rnorm(50)
+  B <- cbind(1, x, x + 1e-8 * rnorm(50))
+  expect_null(get_qf_info(crossprod(B), crossprod(B, rnorm(50))))
+})
+
+test_that("get_qf_info() accepts well-conditioned columns of very different size", {
+  get_qf_info <- BayesPPR:::get_qf_info
+  set.seed(11)
+  B <- sweep(matrix(rnorm(120), 40, 3), 2, c(1, 1e4, 1e-3), "*")
+  Bty <- crossprod(B, rnorm(40))
+  info <- get_qf_info(crossprod(B), Bty)
+  expect_false(is.null(info))
+  expect_equal(as.numeric(info$ls_est), as.numeric(solve(crossprod(B), Bty)), tolerance = 1e-6)
+  expect_false(is.null(get_qf_info(diag(c(1, 1e8)), c(1, 1))))
+})
+
 test_that("get_qf_info() returns NULL for a rank-deficient / ill-conditioned system", {
   get_qf_info <- BayesPPR:::get_qf_info
   # Duplicated column -> singular BtB -> chol fails -> NULL.

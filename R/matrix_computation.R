@@ -1,17 +1,24 @@
 # Cholesky factor of BtB, least-squares estimate and quadratic form Bty' BtB^-1 Bty.
-# NULL if BtB is singular or badly conditioned. With an intercept the first pivot
-# (the intercept's) is left out of the conditioning check. An empty basis is the
-# zero model.
-get_qf_info <- function(BtB, Bty, intercept = TRUE){
+# NULL if BtB is singular or badly conditioned. An empty basis is the zero model.
+#
+# A basis is rejected when its columns are nearly collinear: when the condition
+# number of B with unit columns, estimated by 1 / rcond of R diag(1 / sqrt(diag(BtB))),
+# exceeds max_cond. The test is scale-invariant, so columns of very different size
+# (the intercept against a ReLU ridge) are not mistaken for collinear ones, and a
+# nearly collinear set cannot pass on its pivots alone, as it could under the old
+# ratio of Cholesky diagonal entries. Beyond max_cond = 1e6 (1e12 for BtB) the
+# normal equations lose most of their digits, and qf can exceed y'y. 'intercept'
+# is kept for the callers' signature; the scaling makes the intercept need no
+# special treatment.
+get_qf_info <- function(BtB, Bty, intercept = TRUE, max_cond = 1e6){
   if(length(Bty) == 0){
     return(list(chol = matrix(0, 0, 0), ls_est = numeric(0), qf = 0))
   }
   chol_BtB <- tryCatch(chol(BtB), error = function(e) matrix(FALSE))
   if(chol_BtB[1, 1]  &&  !any(is.na(chol_BtB))){
-    d <- diag(chol_BtB)
-    if(length(d) > 1){
-      d_check <- if(intercept) d[-1] else d
-      if((max(d_check) / min(d)) > 1000){
+    if(ncol(chol_BtB) > 1){
+      rc <- rcond(sweep(chol_BtB, 2, sqrt(diag(BtB)), "/"))
+      if(!(rc > 1 / max_cond)){
         return(NULL)
       }
     }
